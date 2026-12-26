@@ -1,10 +1,10 @@
-# model-tools on Windows in one line (PowerShell):  irm https://raw.githubusercontent.com/elricfd/model-tools/main/install.ps1 | iex
+# model-tools on Windows in one line (PowerShell):  irm https://raw.githubusercontent.com/elric/model-tools/main/install.ps1 | iex
 # installs whatever is missing with winget (Git, Node LTS, GitHub CLI, Python, Rust and the C++ build tools it links with),
 # clones the repo, and opens the OpenCode and model-tools installer.
-# Pass --cli or setup.mjs args for terminal mode:  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/elricfd/model-tools/main/install.ps1))) --dry-run
+# Pass --cli or setup.mjs args for terminal mode:  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/elric/model-tools/main/install.ps1))) --dry-run
 # $env:MODEL_TOOLS_DIR picks the folder (default ~\Documents\Github\model-tools)
 $ErrorActionPreference = 'Stop'
-$repo = 'https://github.com/elricfd/model-tools.git'
+$repo = 'https://github.com/elric/model-tools.git'
 $dir = if ($env:MODEL_TOOLS_DIR) { $env:MODEL_TOOLS_DIR } else { Join-Path $HOME 'Documents\Github\model-tools' }
 $setupArgs = @($args)
 $desktopOnly = $setupArgs.Count -eq 1 -and $setupArgs[0] -in @('-Desktop', '--desktop')

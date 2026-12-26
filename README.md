@@ -15,13 +15,13 @@ The commands below install missing prerequisites, including the ScreenLive build
 **Mac or Fedora desktop**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/elric/model-tools/main/install.sh | sh
 ```
 
 **Windows PC, PowerShell**
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/elricfd/model-tools/main/install.ps1)))
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/elric/model-tools/main/install.ps1)))
 ```
 
 Choose **Continue**, skip any accounts you don’t use, then choose **Install all**. Guided includes the desktop control tool for your system, ScreenLive, the OpenCode pet and RustDesk. Screen recording, live sharing and phone pairing stay off until you start them.

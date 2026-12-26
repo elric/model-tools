@@ -1,15 +1,15 @@
 #!/bin/sh
-# model-tools on macOS or Fedora in one line:  curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh
+# model-tools on macOS or Fedora in one line:  curl -fsSL https://raw.githubusercontent.com/elric/model-tools/main/install.sh | sh
 # installs whatever is missing (Homebrew on macOS, git, Node 22.5+, GitHub CLI, Python 3.10+, tmux, Rust, and on Fedora
 # the ScreenLive build packages), clones the repo, and opens the OpenCode and model-tools installer.
-# Pass --cli or setup.mjs args for terminal mode:  curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh -s -- --dry-run
+# Pass --cli or setup.mjs args for terminal mode:  curl -fsSL https://raw.githubusercontent.com/elric/model-tools/main/install.sh | sh -s -- --dry-run
 # Pass --desktop for just the OpenCode prerequisites and the installer window.
 # MODEL_TOOLS_DIR picks the folder (default ~/Documents/Github/model-tools)
 set -eu
 
 # everything sits in main so sh has read the whole script before brew, dnf or gh can read stdin, which is this script
 main() {
-  REPO=https://github.com/elricfd/model-tools.git
+  REPO=https://github.com/elric/model-tools.git
   DIR=${MODEL_TOOLS_DIR:-$HOME/Documents/Github/model-tools}
   SUDO=sudo
   if [ "$(id -u)" = 0 ]; then
