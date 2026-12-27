@@ -17,6 +17,7 @@ My terminals use tmux. List with `tmux ls` and read with `tmux capture-pane -p -
 
 ## Connectors
 Use Gmail, Google Calendar, PubMed, alphaXiv, jev, council, screenpipe and welib. Use other connectors only when requested by name.
+For Google Workspace tasks those connectors can't do, use the `gwscli` command and its skill. Ask me before any command that sends, shares, changes or deletes something. If it needs sign-in, stop and ask me to run it.
 Verify research claims against the cited sources. Find biomedical papers with PubMed and preprints (arXiv, bioRxiv, medRxiv) with alphaXiv. Use WeLib (with Sci-Hub fallback) only for a specific paper when no free copy opens. First call jev_decide with the server's options. Skip WeLib on open, none or an inconclusive or unavailable decision.
 
 ## Agreement bias

@@ -22,7 +22,7 @@ const TESTS = ['jev-routing/jev.mjs', 'jev-routing/lint.mjs', 'jev-routing/desig
 const LOCAL = ['codex-files', 'rules', 'permissions', 'routing'];
 const NETWORK = ['opencode'];
 const SYNC = [...LOCAL, ...NETWORK];
-// upgrades ScreenLive, Screenpipe and desktop control where installed; can compile for minutes, so only the scheduled check runs it
+// upgrades ScreenLive, Screenpipe, desktop control and the gwscli skill where installed; can compile for minutes, so only the scheduled check runs it
 const PACKAGES = ['packages'];
 const REQ = 'welib-mcp-server/requirements.txt';
 

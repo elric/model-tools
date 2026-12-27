@@ -27,10 +27,12 @@ export { findCodex };
 const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
-export const STEPS = ['codex', 'jev', 'env', 'screenpipe', 'welib', 'mcp', 'oc-desktop', 'tmux', 'screenlive', 'codex-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'oc-jev', 'computer-use', 'design', 'routing', 'lint-check', 'update'];
+export const STEPS = ['codex', 'jev', 'env', 'screenpipe', 'gwscli', 'welib', 'mcp', 'oc-desktop', 'tmux', 'screenlive', 'codex-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'oc-jev', 'computer-use', 'design', 'routing', 'lint-check', 'update'];
 export const EXTRAS = ['oc-live', 'oc-buddy', 'rustdesk'];
 const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; optional: ${EXTRAS.join(', ')}; Windows only: backdesk or windows-mcp; "packages" (upgrade installed tools, run by update.mjs) and "freefall" (voice and screen agent, pinned v0.3.0) run only when named in --only`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
+// Google's official Workspace CLI. The npm package is a launcher that fetches the binary and checks for a newer one daily
+const GWS = { pkg: '@googleworkspace/gwscli', version: '1.0.0' };
 const PUBMED = 'https://pubmed.mcp.claude.com/mcp';
 // Google's own Gmail MCP server; v1self is the variant without the send, reply and forward tools
 const GMAIL = 'https://gmailmcp.googleapis.com/mcp/v1self';
@@ -320,6 +322,37 @@ async function screenpipe() {
   return [need.length && st === 'ok' ? 'needs' : st, `${msg}; not recording; start it yourself: ${SP.record}${need.length ? `; missing ${need.join('; ')}` : ''}`];
 }
 
+export const gwsSignedIn = (r) => r.ok && !/No logged in user/i.test(r.out);
+async function gwscli(upgrade = false) {
+  const fresh = npmVer(GWS.pkg) === undefined;
+  if (fresh && DRY) return ['would', `npm install -g --ignore-scripts ${GWS.pkg}@${GWS.version} (telemetry off)`];
+  const did = [];
+  if (fresh) {
+    const r = npm(['install', '-g', '--ignore-scripts', `${GWS.pkg}@${GWS.version}`], { timeout: 300000 });
+    if (!r.ok) return ['failed', `npm install: ${r.err}`];
+  }
+  const cli = (...args) => run([process.execPath, join(npmRoot(), GWS.pkg, 'bin/gwscli.js'), ...args], { timeout: 6 * 60000 });
+  if (fresh) {
+    const off = cli('logging', 'off');
+    if (!off.ok) return ['failed', `gwscli logging off: ${off.err}`];
+    did.push('installed gwscli, telemetry off');
+  }
+  // the skill ships inside the binary, so compare it with a fresh copy
+  const dest = join(HOME, '.agents/skills/gwscli/SKILL.md'), tmp = mkdtempSync(join(tmpdir(), 'gwscli-'));
+  try {
+    const r = cli('skills', 'install', '--dir', tmp);
+    if (!r.ok) return ['failed', `gwscli skills install: ${r.err}`];
+    const text = readFileSync(join(tmp, 'gwscli/SKILL.md'), 'utf8');
+    if (!existsSync(dest) || readFileSync(dest, 'utf8') !== text) {
+      if (!DRY) { mkdirSync(dirname(dest), { recursive: true }); writeFileSync(dest, text); }
+      did.push(`write ${dest}`);
+    }
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+  const st = did.length ? (DRY ? 'would' : 'done') : 'ok', msg = did.join('; ') || 'gwscli ready';
+  if (upgrade || gwsSignedIn(cli('auth', 'status'))) return [st, msg];
+  return [st === 'ok' ? 'needs' : st, `${msg}; not signed in: gwscli auth setup, then gwscli auth login --bundle=readonly (README)`];
+}
+
 async function welib() {
   const py = venvPy();
   if (existsSync(py) && run([py, '-c', 'import mcp, requests, bs4'], { timeout: 30000 }).ok) return ['ok', 'welib-mcp-server/.venv ready'];
@@ -530,6 +563,7 @@ async function packages() {
   const steps = [];
   if (existsSync(join(REPO, 'screenlive', exeName('ScreenLive')))) steps.push(['screenlive', screenlive]);
   if (outdated([npmVer('screenpipe'), npmVer('screenpipe-mcp')], [SP.screenpipe, SP.mcp])) steps.push(['screenpipe', screenpipe]);
+  if (npmVer(GWS.pkg)) steps.push(['gwscli', () => gwscli(true)]);
   let control = '';
   try { control = desktopStatus(JSON.parse(readFileSync(ocFile(), 'utf8').replace(/^\uFEFF/, '')), REPO).control; } catch { /* no config setup can edit */ }
   if (control) steps.push(['desktop control', () => computerUse(undefined, true)]);
@@ -869,6 +903,7 @@ function selftest() {
   assert.ok(a.dry && a.only.has('mcp') && a.skip.has('oc-desktop') && !a.selftest);
   assert.ok(parseArgs(['--only', 'freefall']).only.has('freefall') && parseArgs(['--selftest']).selftest);
   assert.ok(parseArgs(['--only', 'packages']).only.has('packages') && !STEPS.includes('packages'));
+  assert.ok(!gwsSignedIn({ ok: true, out: 'No logged in user found.' }) && !gwsSignedIn({ ok: false, out: '' }) && gwsSignedIn({ ok: true, out: 'Granted scopes' }));
   assert.ok(outdated(['0.4.59', '0.22.0'], ['0.4.60', '0.22.0']));
   for (const have of [['0.4.60', '0.22.0'], ['0.4.59', '0.23.0'], ['0.4.59', undefined]]) assert.ok(!outdated(have, ['0.4.60', '0.22.0']));
   assert.ok(parseArgs(['--only', 'claude-files,rules']).only.has('codex-files'));
@@ -1104,7 +1139,7 @@ async function main() {
     process.exitCode = 2;
     return;
   }
-  const known = { codex, jev, env, screenpipe, welib, mcp,
+  const known = { codex, jev, env, screenpipe, gwscli: () => gwscli(), welib, mcp,
     'oc-desktop': () => installDesktop({ dry: DRY }), 'oc-jev': openCodeJev, 'computer-use': computerUse,
     'oc-live': () => installLive({ dry: DRY, file: ocFile(), repo: REPO, build: screenlive }),
     'oc-buddy': () => installBuddy({ dry: DRY, file: ocFile() }), rustdesk: () => installRustDesk({ dry: DRY }),

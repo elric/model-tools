@@ -1031,6 +1031,7 @@ const COMPONENTS = {
   'oc-buddy': ['OpenCode pet', 'Floating pig that searches the web for you'],
   rustdesk: ['RustDesk', 'Remote desktop, off by default'],
   screenpipe: ['Screenpipe', 'Searchable screen history, recording off'],
+  gwscli: ['Google Workspace', 'Gmail, Calendar and Drive from the terminal'],
   env: ['Key files', 'Local API key storage'],
   welib: ['WeLib', 'Research paper lookup'],
   mcp: ['Codex tools', 'Routing, research and screen history'],
