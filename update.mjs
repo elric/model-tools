@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// node update.mjs                -> one safe update check: fetch, verify the new commit in a temp worktree, fast-forward this checkout, refresh the home copies
+// node update.mjs                -> one safe update check: fetch, verify the new commit in a temp worktree, fast-forward this checkout, refresh the home copies, then upgrade installed tools
 // node update.mjs --startup      -> routing waits for one check, without network-dependent setup steps
 // node update.mjs --install      -> run the check every 6 hours (schtasks / launchd / systemd user timer / cron); --uninstall, --status likewise
 // each of those takes --dry-run: print what would be written/run, change nothing
@@ -22,6 +22,8 @@ const TESTS = ['jev-routing/jev.mjs', 'jev-routing/lint.mjs', 'jev-routing/desig
 const LOCAL = ['codex-files', 'rules', 'permissions', 'routing'];
 const NETWORK = ['opencode'];
 const SYNC = [...LOCAL, ...NETWORK];
+// upgrades ScreenLive, Screenpipe and desktop control where installed; can compile for minutes, so only the scheduled check runs it
+const PACKAGES = ['packages'];
 const REQ = 'welib-mcp-server/requirements.txt';
 
 // ---------- logging, state, lock ----------
@@ -76,8 +78,8 @@ function realGit(args, { cwd, env, timeout } = {}) {
   return { code: r.status ?? -1, out: (r.stdout || '').trim(), err: (r.stderr || r.error?.message || '').trim() };
 }
 
-function realSync(repo, steps) {
-  const r = spawnSync(process.execPath, [join(repo, 'setup.mjs'), '--only', steps.join(',')], { cwd: repo, timeout: 300000, encoding: 'utf8', windowsHide: true });
+function realSync(repo, steps, timeout = 300000) {
+  const r = spawnSync(process.execPath, [join(repo, 'setup.mjs'), '--only', steps.join(',')], { cwd: repo, timeout, encoding: 'utf8', windowsHide: true });
   return { code: r.status ?? -1, out: `${r.stdout ?? ''}${r.stderr ?? ''}` || r.error?.message || '' };
 }
 
@@ -99,6 +101,24 @@ function hasRoutingHook(repo, codexHome) {
   } catch { return false; }
 }
 
+function logSetup(r, log) {
+  for (const l of String(r.out).split('\n').filter((x) => x.trim() && !/^ok\b/.test(x))) log(`setup: ${l.trim().replace(/\s+/g, ' ')}`);
+}
+
+// Runs after update() released the checkout lock, so a long build never holds up a prompt.
+export function updatePackages(o = {}) {
+  const repo = o.repo ?? import.meta.dirname;
+  const log = o.log ?? fileLogger(join(homedir(), '.model-tools-update.log'));
+  const lockPath = o.lockPath ?? join(homedir(), '.model-tools-packages.lock');
+  if (!lock(lockPath)) { log('tool upgrade already running, skipping'); return 'locked'; }
+  try {
+    const r = (o.sync ?? realSync)(repo, PACKAGES, 60 * 60e3);
+    logSetup(r, log);
+    if (r.code) log(`setup --only ${PACKAGES} exited ${r.code}; the next check retries`);
+    return r.code ? 'failed' : 'ok';
+  } finally { rmSync(lockPath, { force: true }); }
+}
+
 // ---------- the update ----------
 
 // every piece is injectable: repo, git(args,{cwd,env,timeout}) -> {code,out,err}, tests, runTest, exists, log, home, logPath, statePath, lockPath
@@ -118,7 +138,7 @@ export function update(o = {}) {
   const syncHome = () => {
     if (o.startup && !hasRoutingHook(repo, o.codexHome ?? (process.env.CODEX_HOME || join(home, '.codex')))) return;
     const r = sync(repo, steps);
-    for (const l of String(r.out).split('\n').filter((x) => x.trim() && !/^ok\b/.test(x))) log(`setup: ${l.trim().replace(/\s+/g, ' ')}`);
+    logSetup(r, log);
     if (r.code) log(`setup --only ${steps.join(',')} exited ${r.code}; home copies may be stale`);
   };
   const g = (args, x) => git(args, { cwd: repo, ...x });
@@ -513,6 +533,19 @@ function selftest() {
     // file list is capped at 15
     x = go({ diff: Array.from({ length: 20 }, (_, i) => `f${i}.js`) });
     assert.match(x.text, /f14\.js, \.\.\. \+5 more/); assert.ok(!x.text.includes('f15.js'));
+    // tool upgrades: own step and lock, quiet when nothing changed, failures logged
+    {
+      const seen = [], logs = [], own = join(T, 'packages.lock');
+      const pk = (r) => updatePackages({ repo, lockPath: own, log: (m) => logs.push(m), sync: (_, steps) => { seen.push(steps); assert.ok(existsSync(own)); return r; } });
+      assert.equal(pk({ code: 0, out: 'ok      packages     \n' }), 'ok');
+      assert.deepEqual([seen, logs], [[['packages']], []]);
+      assert.equal(pk({ code: 1, out: 'failed  packages     screenlive: boom\n' }), 'failed');
+      assert.match(logs.join('\n'), /setup: failed packages screenlive: boom\nsetup --only packages exited 1/);
+      assert.ok(!existsSync(own));
+      writeFileSync(own, `${process.pid} active`);
+      assert.equal(pk({ code: 0, out: '' }), 'locked');
+      assert.equal(seen.length, 2);
+    }
     // lock: a fresh lock blocks, a stale one is taken over, and the lock is released afterwards
     writeFileSync(lockPath, 'x');
     x = go();
@@ -621,6 +654,6 @@ if (direct) {
   else if (actions.length > 1 || (dry && !actions.length)) usage();
   else if (actions.length) process.exitCode = manage(actions[0].slice(2), dry);
   else {
-    try { update(); } catch { process.exitCode = 1; } // already logged
+    try { if (['updated', 'up-to-date'].includes(update())) updatePackages(); } catch { process.exitCode = 1; } // already logged
   }
 }

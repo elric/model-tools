@@ -12,7 +12,7 @@ import { installLive } from './installer/oc-live.mjs';
 import { installBuddy } from './installer/oc-buddy.mjs';
 import { installRustDesk } from './installer/rustdesk.mjs';
 import { NPM, npmAuthFailed, publicNpmEnv } from './installer/npm.mjs';
-import { applyDesktopPrefs, configureDesktop, configureJev, configureOpenCodeCli, configureOpenCodePreferences, desktopStateDbPath, desktopStatus } from './installer/opencode-config.mjs';
+import { applyDesktopPrefs, configureDesktop, configureJev, configureOpenCodeCli, configureOpenCodePreferences, desktopStateDbPath, desktopStatus, upgradeDesktop } from './installer/opencode-config.mjs';
 import assert from 'node:assert';
 import { VOICE } from './jev-routing/stances.mjs';
 import { parseEnv } from './jev-routing/providers.mjs';
@@ -29,7 +29,7 @@ const HOME = homedir();
 const WIN = process.platform === 'win32';
 export const STEPS = ['codex', 'jev', 'env', 'screenpipe', 'welib', 'mcp', 'oc-desktop', 'tmux', 'screenlive', 'codex-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'oc-jev', 'computer-use', 'design', 'routing', 'lint-check', 'update'];
 export const EXTRAS = ['oc-live', 'oc-buddy', 'rustdesk'];
-const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; optional: ${EXTRAS.join(', ')}; Windows only: backdesk or windows-mcp; "freefall" (voice and screen agent, pinned v0.3.0) run only when named in --only`;
+const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; optional: ${EXTRAS.join(', ')}; Windows only: backdesk or windows-mcp; "packages" (upgrade installed tools, run by update.mjs) and "freefall" (voice and screen agent, pinned v0.3.0) run only when named in --only`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
 const PUBMED = 'https://pubmed.mcp.claude.com/mcp';
 // Google's own Gmail MCP server; v1self is the variant without the send, reply and forward tools
@@ -84,7 +84,7 @@ export function parseArgs(argv) {
     o.only.delete('codeg-hub');
     o.only.add('update');
   }
-  const bad = [...(o.only ?? []), ...o.skip].find((n) => ![...STEPS, ...EXTRAS, 'freefall', 'backdesk', 'windows-mcp'].includes(n));
+  const bad = [...(o.only ?? []), ...o.skip].find((n) => ![...STEPS, ...EXTRAS, 'packages', 'freefall', 'backdesk', 'windows-mcp'].includes(n));
   return bad ? { error: `unknown step ${bad}` } : o;
 }
 export const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -402,7 +402,7 @@ function screenCommand(dir, dry) {
   return ['done', 'Added /screen to OpenCode'];
 }
 
-async function computerUse(choice) {
+async function computerUse(choice, upgrade = false) {
   if (choice && !WIN) return ['skipped', 'Windows only'];
   const options = { home: HOME, env: process.env, arch: process.arch, dry: DRY };
   let result;
@@ -422,7 +422,8 @@ async function computerUse(choice) {
   else return ['skipped', 'Desktop control is unavailable on this platform'];
   const { status, message, command } = result;
   if (!command || !['ok', 'done'].includes(status)) return [status, message];
-  const config = editJson(ocFile(), 'register desktop MCP and ask before desktop actions', d => configureDesktop(d, command, Boolean(choice)));
+  const config = editJson(ocFile(), 'register desktop MCP and ask before desktop actions', d => upgrade ? upgradeDesktop(d, command) : configureDesktop(d, command, Boolean(choice)));
+  if (upgrade) return merge([[status, message], config]);
   const steps = [[status, message], config];
   if (process.platform === 'darwin' && ['ok', 'done', 'would'].includes(config[0])) {
     steps.push(screenCommand(dirname(ocFile()), DRY));
@@ -505,20 +506,40 @@ async function screenlive() {
   const srcs = ['src', 'Cargo.toml', 'Cargo.lock', 'build.rs'].map((n) => join(sl, n)).filter(existsSync);
   if (existsSync(dest) && statSync(dest).mtimeMs >= Math.max(...srcs.map(newest))) return ['ok', 'ScreenLive is up to date'];
   if (DRY) return ['would', 'cargo build --release --locked, copy to screenlive/ScreenLive'];
+  const started = new Date();
   const r = run([cargo, 'build', '--release', '--locked'], { cwd: sl, timeout: 45 * 60000 });
   if (!r.ok) return ['failed', `cargo build: ${r.err}${process.platform === 'linux' ? '; Linux needs dev packages, see screenlive/README.md' : ''}`];
   const built = join(resolve(sl, process.env.CARGO_TARGET_DIR || 'target'), 'release', exeName('screenlive'));
   // a Windows copy keeps the old date, and cargo does not relink for every edit, so stamp it or it looks stale forever
+  // the start time, so sources pulled during the build still count as newer
   const staged = dest + '.' + randomBytes(8).toString('hex');
   try {
     copyFileSync(built, staged, constants.COPYFILE_EXCL);
-    utimesSync(staged, new Date(), new Date());
+    utimesSync(staged, started, started);
     if (!WIN) chmodSync(staged, 0o755);
     renameSync(staged, dest);
   }
   catch (e) { return /EBUSY|EPERM|EACCES/.test(e.code) ? ['needs', `${dest} is in use; close ScreenLive and rerun`] : ['failed', `copy ${built}: ${e.message}`]; }
   finally { rmSync(staged, { force: true }); }
   return ['done', 'built and copied screenlive/ScreenLive'];
+}
+
+// for update.mjs: bring tools that are already installed to this checkout's versions, never add one
+export const outdated = (have, want) => have.every(Boolean) && have.some((v, i) => newer(want[i], v)) && !have.some((v, i) => newer(v, want[i]));
+async function packages() {
+  const steps = [];
+  if (existsSync(join(REPO, 'screenlive', exeName('ScreenLive')))) steps.push(['screenlive', screenlive]);
+  if (outdated([npmVer('screenpipe'), npmVer('screenpipe-mcp')], [SP.screenpipe, SP.mcp])) steps.push(['screenpipe', screenpipe]);
+  let control = '';
+  try { control = desktopStatus(JSON.parse(readFileSync(ocFile(), 'utf8').replace(/^\uFEFF/, '')), REPO).control; } catch { /* no config setup can edit */ }
+  if (control) steps.push(['desktop control', () => computerUse(undefined, true)]);
+  const results = [];
+  for (const [name, step] of steps) {
+    let r;
+    try { r = await step(); } catch (e) { r = ['failed', e.message]; }
+    if (r[0] !== 'ok') results.push([r[0], `${name}: ${r[1]}`]);
+  }
+  return results.length ? merge(results) : ['ok', 'installed tools match this checkout'];
 }
 
 // true when text is a committed version of the repo file, so replacing it loses nothing; no git or no history counts as false
@@ -847,6 +868,9 @@ function selftest() {
   let a = parseArgs(['--dry-run', '--only', 'jev,mcp', '--skip=oc-desktop']);
   assert.ok(a.dry && a.only.has('mcp') && a.skip.has('oc-desktop') && !a.selftest);
   assert.ok(parseArgs(['--only', 'freefall']).only.has('freefall') && parseArgs(['--selftest']).selftest);
+  assert.ok(parseArgs(['--only', 'packages']).only.has('packages') && !STEPS.includes('packages'));
+  assert.ok(outdated(['0.4.59', '0.22.0'], ['0.4.60', '0.22.0']));
+  for (const have of [['0.4.60', '0.22.0'], ['0.4.59', '0.23.0'], ['0.4.59', undefined]]) assert.ok(!outdated(have, ['0.4.60', '0.22.0']));
   assert.ok(parseArgs(['--only', 'claude-files,rules']).only.has('codex-files'));
   assert.ok(parseArgs(['--bogus']).error && parseArgs(['--only', 'nope']).error);
   assert.equal(shq(`a b'c`), `'a b'\\''c'`);
@@ -1085,7 +1109,7 @@ async function main() {
     'oc-live': () => installLive({ dry: DRY, file: ocFile(), repo: REPO, build: screenlive }),
     'oc-buddy': () => installBuddy({ dry: DRY, file: ocFile() }), rustdesk: () => installRustDesk({ dry: DRY }),
     'windows-mcp': () => computerUse('windows-mcp'), backdesk: () => computerUse('backdesk'),
-    tmux, screenlive, freefall, 'codex-files': codexFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, design, routing,
+    tmux, screenlive, packages, freefall, 'codex-files': codexFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, design, routing,
     'lint-check': () => DRY ? ['would', 'Approve model-tools hooks and check Codex routing and lint with Jev'] : installHooks(CODEX_HOME, CODEX_ROUTE.hooks), update };
   const names = o.only ? [...o.only] : STEPS;
   let failed = 0;

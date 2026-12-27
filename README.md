@@ -72,9 +72,10 @@ Run these commands from the repo root with Node 22.5+ on Mac, Fedora desktop or 
 | Install RustDesk and the pet without enabling remote access | `node setup.mjs --only rustdesk,oc-buddy` |
 | Install OpenCode Desktop, providers, Jev routing and desktop control | `node setup.mjs --only oc-desktop,opencode,oc-jev,computer-use` |
 | Enter or transfer keys via Bitwarden | `node installer/keys.mjs enter` (replace `enter` with `export` or `import` to transfer) |
+| Upgrade installed ScreenLive, Screenpipe and desktop control now | `node setup.mjs --only packages` |
 | Check the installer and updater | `node setup.mjs --selftest` and `node update.mjs --selftest` |
 
-The Jev CLI, the Codex prompt hook and the Jev and Council servers check for updates when they start. Startup refreshes local settings only when this checkout’s Codex prompt hook is installed. They share one check an hour. Already running servers load changes on restart. Full setup also schedules a check every six hours. To remove the schedule, run `node update.mjs --uninstall`.
+The Jev CLI, the Codex prompt hook and the Jev and Council servers check for updates when they start. Startup refreshes local settings only when this checkout’s Codex prompt hook is installed. They share one check an hour. Already running servers load changes on restart. Full setup also schedules a check every six hours. That check also rebuilds ScreenLive when its source changed and moves Screenpipe and the desktop control tool to the versions pinned in this repo. It only upgrades tools that are already installed. The Peekaboo app on Mac is left alone, only its command-line tool is upgraded. To remove the schedule, run `node update.mjs --uninstall`.
 
 The [updater](update.mjs) tests the incoming commit in a temporary worktree before fast-forwarding. Offline, failed checks and tracked local edits leave the current checkout in use. Check `~/.model-tools-update.log` for the result. The [CI workflow](.github/workflows/setup.yml) lists the platform checks.
 

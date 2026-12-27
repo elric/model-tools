@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { desktopAsset, desktopPaths, fetchChecked, installDesktop, releaseResponse } from './desktop.mjs';
-import { applyDesktopPrefs, configureDesktop, configureJev, configureOpenCodeCli, configureOpenCodePreferences, desktopStatus, providerDenied, selectFrontierModels } from './opencode-config.mjs';
+import { applyDesktopPrefs, configureDesktop, configureJev, configureOpenCodeCli, configureOpenCodePreferences, desktopStatus, providerDenied, selectFrontierModels, upgradeDesktop } from './opencode-config.mjs';
 
 const repo = resolve(import.meta.dirname, '..');
 const allow = { action: '*', resource: '*', effect: 'allow' };
@@ -128,6 +128,30 @@ test('Windows switches require an explicit choice and keep custom options', () =
   doc.mcp.servers.desktop.disabled = true;
   assert.throws(() => configureDesktop(doc, fallback, true));
   assert.deepEqual(doc.permissions, [ask]);
+});
+
+test('desktop control moves to a new version and keeps user settings', () => {
+  for (const [from, to] of [
+    ['C:\\Programs\\model-tools\\backdesk\\0.4.0\\backdesk.exe', 'C:\\Programs\\model-tools\\backdesk\\0.5.0\\backdesk.exe'],
+    ['/Users/u/model-tools/peekaboo/4.11.0/peekaboo', '/Users/u/model-tools/peekaboo/4.12.0/peekaboo'],
+    ['/home/u/computer-use-mcp/v2.2.1-x64/host/mcp-server', '/home/u/computer-use-mcp/v2.3.0-x64/host/mcp-server'],
+  ]) {
+    const doc = {};
+    configureDesktop(doc, [from, 'mcp']);
+    configureDesktop(doc, [to, 'mcp']);
+    assert.equal(doc.mcp.servers.desktop.command[0], to);
+    doc.mcp.servers.desktop.timeout.startup = 1;
+    doc.permissions = [allow];
+    upgradeDesktop(doc, [from, 'mcp']);
+    assert.equal(doc.mcp.servers.desktop.command[0], from);
+    assert.equal(doc.mcp.servers.desktop.timeout.startup, 1);
+    assert.deepEqual(doc.permissions, [allow]);
+    const before = structuredClone(doc);
+    assert.throws(() => upgradeDesktop(doc, [to, 'mcp', '--other']));
+    assert.throws(() => upgradeDesktop(doc, ['/elsewhere' + to, 'mcp']));
+    assert.deepEqual(doc, before);
+  }
+  assert.throws(() => upgradeDesktop({}, peek));
 });
 
 test('selectFrontierModels keeps only the latest non-fast OpenAI and Claude families', () => {

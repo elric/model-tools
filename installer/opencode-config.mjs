@@ -51,6 +51,23 @@ function entry(command) {
   return server;
 }
 
+// The same tool with the same arguments, installed beside the old copy in another version folder.
+const unversioned = file => file.replaceAll('\\', '/').replace(/\/v?\d+\.\d+\.\d+(?=[-/])/g, '/*');
+function isUpgrade(old, command) {
+  const file = binary(old);
+  return Boolean(provider(old)) && unversioned(file) !== file.replaceAll('\\', '/') &&
+    unversioned(file) === unversioned(command[0]) && isDeepStrictEqual(old.command.slice(1), command.slice(1));
+}
+
+// Unattended updates change only the command, so timeouts and approval rules stay as the user set them.
+export function upgradeDesktop(doc, command) {
+  const server = doc.mcp?.servers?.desktop;
+  if (isDeepStrictEqual(server?.command, command)) return [];
+  if (!isUpgrade(server, command)) throw new Error('Existing desktop MCP settings kept. Check mcp.servers.desktop');
+  server.command = command;
+  return [];
+}
+
 // OpenCode v2 uses the last matching permission. Never replace a user's deny.
 export function configureDesktop(doc, command, switchWindows = false) {
   if (!Array.isArray(command) || !command[0] || !command.every(s => typeof s === 'string')) throw new Error('Missing desktop command');
@@ -58,7 +75,8 @@ export function configureDesktop(doc, command, switchWindows = false) {
   const desired = entry(command);
   if (old !== undefined && !isDeepStrictEqual(old, desired)) {
     const windows = name => ['Backdesk', 'Windows-MCP'].includes(name);
-    if (!(switchWindows && windows(provider(old)) && windows(provider(desired)) && isDeepStrictEqual(old, entry(old.command)))) {
+    const switching = switchWindows && windows(provider(old)) && windows(provider(desired));
+    if (!((switching || isUpgrade(old, command)) && isDeepStrictEqual(old, entry(old.command)))) {
       throw new Error('Existing desktop MCP settings kept. Check mcp.servers.desktop');
     }
   }
