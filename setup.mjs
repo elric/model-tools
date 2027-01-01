@@ -4,7 +4,7 @@
 // never starts a recording. One failed step does not stop the others; exit 1 if any failed.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { accessSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, constants } from 'node:fs';
+import { accessSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, constants } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { desktopAsset, desktopExecutable, desktopPaths, fetchChecked, installDesktop, macControl } from './installer/desktop.mjs';
@@ -80,6 +80,7 @@ export function parseArgs(argv) {
     else if (k === '--only') o.only = list(val());
     else if (k === '--skip') o.skip = list(val());
     else return { error: `unknown argument ${argv[i]}` };
+    if ((k === '--only' || k === '--skip') && !o[k.slice(2)].size) return { error: `${k} needs at least one step` };
   }
   // A previous updater can finish a full sync or a startup sync after pulling this revision.
   if (['codex-files,rules,permissions,routing,opencode,codeg-hub', 'opencode,codeg-hub'].includes([...(o.only ?? [])].join(','))) {
@@ -199,6 +200,19 @@ function run(argv, { env, cwd, timeout = 120000 } = {}) {
   const out = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim();
   return { ok: r.status === 0 && !r.error, out, stdout: String(r.stdout ?? '').trim(), err: r.error?.code === 'ETIMEDOUT' ? 'timed out' : r.error?.message ?? (r.status !== 0 ? tail(out) : '') };
 }
+// Write beside the target and rename, so a crash cannot truncate it. Follows symlinks and keeps the mode; new files are private.
+export function replaceFile(file, text, mode) {
+  const link = lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink();
+  const target = !link ? file : existsSync(file) ? realpathSync(file) : resolve(dirname(file), readlinkSync(file));
+  mkdirSync(dirname(target), { recursive: true });
+  const temp = `${target}.${randomBytes(6).toString('hex')}.tmp`;
+  const keep = mode ?? ((statSync(target, { throwIfNoEntry: false })?.mode ?? 0o600) & 0o777);
+  try {
+    writeFileSync(temp, text, { flag: 'wx', mode: 0o600 });
+    if (!WIN) chmodSync(temp, keep);
+    renameSync(temp, target);
+  } finally { rmSync(temp, { force: true }); }
+}
 const tail = (s) => String(s).trim().split('\n').slice(-3).join(' | ').slice(0, 400);
 // A rejected token or private registry gets one retry against the public registry without credentials.
 function npm(args, opt = {}) {
@@ -236,7 +250,8 @@ const venvPy = () => join(REPO, 'welib-mcp-server', '.venv', WIN ? 'Scripts/pyth
 const fileKey = (n) => { try { return parseEnv(readFileSync(join(REPO, 'jev-routing/.env'), 'utf8'))[n] || ''; } catch { return ''; } };
 const keySet = (n) => !!(process.env[n] || fileKey(n) || (WIN && run(['reg', 'query', 'HKCU\\Environment', '/v', n], { timeout: 15000 }).ok));
 // edit a JSON file in place: fn(doc) changes it and returns notes for what it left alone. not plain JSON = needs, untouched
-function editJson(file, hint, fn) {
+// secret: the file holds a credential, so only the owner may read it
+function editJson(file, hint, fn, secret = false) {
   let doc = {};
   try {
     const t = existsSync(file) ? readFileSync(file, 'utf8').replace(/^\uFEFF/, '') : '';
@@ -248,8 +263,11 @@ function editJson(file, hint, fn) {
   try { notes = fn(doc); } catch (e) { return ['needs', `${file}: ${e.message}; left alone, add by hand: ${hint}`]; }
   let r = ['ok', ''];
   if (JSON.stringify(doc) !== before) {
-    if (!DRY) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, `${JSON.stringify(doc, null, 2)}\n`); }
+    if (!DRY) replaceFile(file, `${JSON.stringify(doc, null, 2)}\n`, secret ? 0o600 : undefined);
     r = [DRY ? 'would' : 'done', `write ${file}`];
+  } else if (secret && !WIN && statSync(file).mode & 0o077) {
+    if (!DRY) chmodSync(file, 0o600);
+    r = [DRY ? 'would' : 'done', `make ${file} private`];
   }
   return notes.length ? merge([r, ['needs', notes.join('; ')]]) : r;
 }
@@ -334,7 +352,11 @@ async function gwscli(upgrade = false) {
   const cli = (...args) => run([process.execPath, join(npmRoot(), GWS.pkg, 'bin/gwscli.js'), ...args], { timeout: 6 * 60000 });
   if (fresh) {
     const off = cli('logging', 'off');
-    if (!off.ok) return ['failed', `gwscli logging off: ${off.err}`];
+    if (!off.ok) {
+      // removed again, so the next run is a fresh install that retries this
+      const undo = npm(['uninstall', '-g', GWS.pkg], { timeout: 120000 });
+      return ['failed', `gwscli logging off: ${off.err}; ${undo.ok ? 'gwscli was removed, rerun setup' : 'telemetry may still be on, run gwscli logging off'}`];
+    }
     did.push('installed gwscli, telemetry off');
   }
   // the skill ships inside the binary, so compare it with a fresh copy
@@ -357,10 +379,12 @@ async function welib() {
   const py = venvPy();
   if (existsSync(py) && run([py, '-c', 'import mcp, requests, bs4'], { timeout: 30000 }).ok) return ['ok', 'welib-mcp-server/.venv ready'];
   if (DRY) return ['would', 'python -m venv welib-mcp-server/.venv; pip install -r requirements.txt'];
-  const sys = [WIN ? 'python' : 'python3', 'python', 'py'].map((n) => which(n)).filter(Boolean).find((p) => run([p, '-c', 'import sys; sys.exit(sys.version_info < (3, 10))'], { timeout: 15000 }).ok);
+  // every match on PATH: the first python on Windows can be the Microsoft Store stub
+  const sys = [WIN ? 'python' : 'python3', 'python', 'py'].flatMap((n) => pathDirs().map((d) => join(d, exeName(n)))).filter(existsSync).find((p) => run([p, '-c', 'import sys; sys.exit(sys.version_info < (3, 10))'], { timeout: 15000 }).ok);
   if (!sys) return ['needs', 'install Python 3.10+ (python.org), then rerun'];
   const cwd = join(REPO, 'welib-mcp-server');
-  let r = existsSync(py) ? { ok: true } : run([sys, '-m', 'venv', '.venv'], { cwd, timeout: 120000 });
+  const pip = existsSync(py) && run([py, '-m', 'pip', '--version'], { timeout: 30000 }).ok;
+  let r = pip ? { ok: true } : run([sys, '-m', 'venv', '--clear', '.venv'], { cwd, timeout: 120000 });
   if (r.ok) r = run([py, '-m', 'pip', 'install', '--disable-pip-version-check', '-r', 'requirements.txt'], { cwd, timeout: 600000 });
   return r.ok ? ['done', 'created welib-mcp-server/.venv and installed requirements'] : ['failed', `venv/pip: ${r.err}`];
 }
@@ -509,8 +533,12 @@ async function freefall() {
   let keep = false;
   try {
     mkdirSync(tmp, { recursive: true });
-    const bad = await fetchChecked(a, pkg);
-    if (bad) return ['failed', bad];
+    // an earlier Windows run may have kept its verified msi
+    if (!existsSync(pkg) || createHash('sha256').update(readFileSync(pkg)).digest('hex') !== a.sha256) {
+      rmSync(pkg, { force: true });
+      const bad = await fetchChecked(a, pkg);
+      if (bad) return ['failed', bad];
+    }
     if (WIN) {
       // per-machine package: /passive lets Windows show its allow-changes prompt, /qn would fail without one
       // Windows Installer refuses a package reached through a junction a user made (~/.local is one under a dotfiles setup), so it gets the real path
@@ -605,7 +633,7 @@ async function rules(openCodeOnly = false) {
   const put = (f, text, label) => {
     const have = read(f);
     if (have === text) return ['ok', ''];
-    if (!DRY) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); }
+    if (!DRY) replaceFile(f, text);
     return [DRY ? 'would' : 'done', `write ${label}`];
   };
   const source = readFileSync(join(REPO, 'codex-pressure/AGENTS.md'), 'utf8');
@@ -634,16 +662,17 @@ async function agentMcp() {
   const [clientId, clientSecret] = ['GMAIL_OAUTH_CLIENT_ID', 'GMAIL_OAUTH_CLIENT_SECRET'].map((n) => process.env[n] || fileKey(n));
   const gmail = clientId && clientSecret ? [{ name: 'gmail', url: GMAIL, extra: { oauth: { clientId, clientSecret } } }] : [];
   return merge([[join(HOME, '.gemini/config/mcp_config.json'), ['mcpServers'], 'antigravity', gmail], [ocFile(), ['mcp', 'servers'], 'opencode', []]]
-    .map(([f, path, shape, more]) => editJson(f, `${hint} ${path.join('.')}`, (d) => mergeServers(d, path, [...wants, ...more], process.execPath, shape))));
+    .map(([f, path, shape, more]) => editJson(f, `${hint} ${path.join('.')}`, (d) => mergeServers(d, path, [...wants, ...more], process.execPath, shape), more.length > 0)));
 }
 
-// pick the newest dated deepseek-v4.1-flash-MMDD-uncensored id from OpenUncensored's /v1/models list; returns null if none match
-export function latestDeepSeek(ids, fallback = 'deepseek-v4.1-flash-1214-uncensored') {
-  const dated = (ids ?? []).map((id) => {
+// pick the newest dated deepseek-v4.1-flash-MMDD-uncensored id from OpenUncensored's /v1/models list; without one (offline, dry run), keep the newest already configured
+export function latestDeepSeek(ids, configured = []) {
+  const fallback = 'deepseek-v4.1-flash-1214-uncensored';
+  const newest = (list) => (list ?? []).map((id) => {
     const m = String(id).match(/^deepseek-v4\.1-flash-(\d{4})-uncensored$/);
     return m ? { id, code: Number(m[1]), label: m[1] } : null;
-  }).filter(Boolean).sort((a, b) => b.code - a.code);
-  const pick = dated[0] ?? { id: fallback, label: fallback.match(/(\d{4})/)?.[1] ?? '' };
+  }).filter(Boolean).sort((a, b) => b.code - a.code)[0];
+  const pick = newest(ids) ?? newest(configured) ?? { id: fallback, label: fallback.match(/(\d{4})/)?.[1] ?? '' };
   return { id: pick.id, name: `DeepSeek V4.1 Flash ${pick.label} Uncensored` };
 }
 
@@ -789,7 +818,7 @@ function listOpenCodeModels(bin, claudeExe) {
 async function opencode() {
   const keys = readKeys(Object.values(OPENCODE_API_PROVIDERS).map(({ key }) => key));
   const keyFor = (name) => /^[\x21-\x7e]+$/.test(keys[name]) ? keys[name] : '';
-  const latest = latestDeepSeek(await fetchOpenUncensoredModels(keyFor('OPENUNCENSORED_API_KEY')));
+  const listed = await fetchOpenUncensoredModels(keyFor('OPENUNCENSORED_API_KEY'));
   const ocBin = findOpenCodeCli();
   const claudeExe = WIN ? findClaude() : undefined;
   const claudePath = ensureWindowsClaudePath(ocBin, claudeExe);
@@ -797,6 +826,7 @@ async function opencode() {
   const changed = [];
   const r = editJson(ocFile(), 'the provider settings under "providers" (see README)', (d) => {
     if (keyFor('OPENUNCENSORED_API_KEY') && openCodeUsesDefaultApi(d.providers?.openuncensored ?? {}, 'openuncensored')) {
+      const latest = latestDeepSeek(listed, Object.keys(d.providers?.openuncensored?.models ?? {}));
       fill(d, OU);
       syncOpenUncensoredModels(d, latest);
     }
@@ -875,8 +905,7 @@ async function routing() {
   const text = existsSync(config) ? readFileSync(config, 'utf8') : '';
   const defaults = !/^\s*["']?(?:model|model_reasoning_effort)["']?\s*=/m.test(text.split(/^\s*\[/m, 1)[0]);
   if (defaults && !DRY) {
-    mkdirSync(CODEX_HOME, { recursive: true });
-    writeFileSync(config, `model = "${MODELS.medium}"\nmodel_reasoning_effort = "medium"\n${text.replace(/^\uFEFF/, '')}`);
+    replaceFile(config, `model = "${MODELS.medium}"\nmodel_reasoning_effort = "medium"\n${text.replace(/^\uFEFF/, '')}`);
   }
   const hooks = await editJson(join(CODEX_HOME, 'hooks.json'), 'Codex routing hooks', (d) => {
     addHooks(d, CODEX_ROUTE.hooks);
@@ -911,6 +940,7 @@ function selftest() {
   for (const have of [['0.4.60', '0.22.0'], ['0.4.59', '0.23.0'], ['0.4.59', undefined]]) assert.ok(!outdated(have, ['0.4.60', '0.22.0']));
   assert.ok(parseArgs(['--only', 'claude-files,rules']).only.has('codex-files'));
   assert.ok(parseArgs(['--bogus']).error && parseArgs(['--only', 'nope']).error);
+  for (const args of [['--only'], ['--only='], ['--skip', ',']]) assert.match(parseArgs(args).error, /needs at least one step/);
   assert.equal(shq(`a b'c`), `'a b'\\''c'`);
   assert.equal(launcher('win32', 'C:\\my dir\\100%\\jev.mjs'), '@node "C:\\my dir\\100%%\\jev.mjs" %*\r\n');
   assert.equal(launcher('linux', "/h/o'm e/jev.mjs"), `#!/bin/sh\nexec node '/h/o'\\''m e/jev.mjs' "$@"\n`);
@@ -1022,6 +1052,32 @@ function selftest() {
   syncOpenUncensoredKey(d, OU.providers.openuncensored.settings.apiKey);
   assert.ok(d.providers.openuncensored.name === 'Mine' && d.providers.openuncensored.models['ergo-uncensored'].name === 'E' && d.providers.openuncensored.models['deepseek-v4.1-flash-1217-uncensored'] && !d.providers.openuncensored.models['deepseek-v4.1-flash-1017-uncensored'] && !d.providers.openuncensored.models['deepseek-v4.1-flash-1214-uncensored'] && d.model === 'openuncensored/deepseek-v4.1-flash-1217-uncensored' && d.providers.other && d.$schema && d.providers.openuncensored.settings.apiKey === OU.providers.openuncensored.settings.apiKey);
   assert.equal(latestDeepSeek(null).id, 'deepseek-v4.1-flash-1214-uncensored');
+  // a failed or empty model list keeps the newer model and the default that points at it
+  for (const ids of [null, [], ['ergo-uncensored']]) {
+    d = { model: 'openuncensored/deepseek-v4.1-flash-1217-uncensored', providers: { openuncensored: { models: { 'deepseek-v4.1-flash-1217-uncensored': { name: 'Mine' } } } } };
+    const latest = latestDeepSeek(ids, Object.keys(d.providers.openuncensored.models));
+    syncOpenUncensoredModels(fill(d, OU), latest);
+    assert.equal(d.model, 'openuncensored/deepseek-v4.1-flash-1217-uncensored');
+    assert.equal(d.providers.openuncensored.models['deepseek-v4.1-flash-1217-uncensored'].name, 'Mine');
+    assert.ok(!('deepseek-v4.1-flash-1214-uncensored' in d.providers.openuncensored.models));
+  }
+  const writeDir = mkdtempSync(join(tmpdir(), 'replace-file-'));
+  try {
+    const file = join(writeDir, 'new/config.json'), mode = (f) => statSync(f).mode & 0o777;
+    replaceFile(file, 'one');
+    assert.equal(readFileSync(file, 'utf8'), 'one');
+    if (!WIN) {
+      assert.equal(mode(file), 0o600);
+      chmodSync(file, 0o644);
+      const link = join(writeDir, 'link.json');
+      symlinkSync(file, link);
+      replaceFile(link, 'two');
+      assert.ok(lstatSync(link).isSymbolicLink() && readFileSync(file, 'utf8') === 'two' && mode(file) === 0o644);
+      replaceFile(file, 'three', 0o600);
+      assert.equal(mode(file), 0o600);
+    }
+    assert.deepEqual(readdirSync(dirname(file)), ['config.json']);
+  } finally { rmSync(writeDir, { recursive: true, force: true }); }
   d = { providers: { openuncensored: { settings: { apiKey: '{env:CUSTOM_KEY}' } } } };
   syncOpenUncensoredKey(d, OU.providers.openuncensored.settings.apiKey);
   assert.equal(d.providers.openuncensored.settings.apiKey, '{env:CUSTOM_KEY}');

@@ -22,6 +22,12 @@ test('pet setup leaves unreadable settings alone and dry runs write nothing', t 
   }
 });
 
+test('pet setup creates a missing settings folder', t => {
+  const file = join(fixture(t), '../opencode/opencode.json');
+  assert.equal(installBuddy({ file })[0], 'done');
+  assert.equal(buddyStatus(JSON.parse(readFileSync(file, 'utf8'))), true);
+});
+
 test('pet setup replaces Buddy and keeps everything else', t => {
   const file = fixture(t);
   const kept = ['file:///path/to/jev', { package: 'other', options: { a: 1 } }];

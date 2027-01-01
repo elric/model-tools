@@ -1,5 +1,5 @@
-import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -27,6 +27,7 @@ export function installBuddy({ file, dry, repo = REPO }) {
   if (dry) return ['would', 'Add the searching pig to OpenCode and remove the older Buddy pet'];
   doc.plugins = (doc.plugins ?? []).filter(entry => !isOld(entry));
   if (!doc.plugins.some(isPet)) doc.plugins.push(pathToFileURL(join(repo, 'pet')).href);
+  mkdirSync(dirname(file), { recursive: true });
   const temp = `${file}.pet-${process.pid}`;
   writeFileSync(temp, JSON.stringify(doc, null, 2) + '\n', { mode: 0o600 });
   renameSync(temp, file);

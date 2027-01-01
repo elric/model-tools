@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { beforeRouting } from './startup.mjs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -196,12 +196,22 @@ function runChat(dir, pane, run = spawnSync, replace = process.platform !== 'win
   } finally { label(''); }
 }
 
+function sheprdExecutable(home = homedir(), plat = process.platform, env = process.env) {
+  const paths = plat === 'darwin' ? ['/Applications', join(home, 'Applications')].map((dir) => join(dir, 'Sheprd.app'))
+    : plat === 'win32' ? [join(env.LOCALAPPDATA || join(home, 'AppData/Local'), 'Programs/Herdr UI/sheprd-launcher.exe')]
+    : [join(home, '.local/bin/sheprd'), '/usr/bin/sheprd', '/usr/local/bin/sheprd', join(home, '.local/opt/sheprd/bin/sheprd')];
+  return paths.find((path) => {
+    const program = plat === 'darwin' ? join(path, 'Contents/MacOS/sheprd') : path;
+    try { accessSync(program, constants.X_OK); return statSync(program).isFile(); } catch { return false; }
+  });
+}
+
 export async function openSheprd() {
   const pane = process.env.HC_TERMINAL_ID;
   if (!pane) throw new Error('Run jev --sheprd in a new Herdr 2 terminal in Sheprd.');
-  const { sheprdExecutable } = await import('../setup.mjs');
   const app = sheprdExecutable();
-  if (!app || !installed(homedir())) throw new Error('Run node setup.mjs --only sheprd from model-tools first.');
+  if (!app) throw new Error('Sheprd is not installed.');
+  if (!installed(homedir())) throw new Error('Run node jev-routing/jev-acp.mjs --install from model-tools first.');
   const dir = process.platform === 'darwin' ? join(app, 'Contents/MacOS') : dirname(realpathSync(app));
   return runChat(dir, pane);
 }
@@ -285,6 +295,12 @@ async function selftest() {
   const dir = mkdtempSync(join(tmpdir(), 'jev-acp-'));
   process.env.JEV_ROUTING_LOG = join(dir, 'routing.jsonl');
   try {
+    if (process.platform !== 'win32') {
+      const sheprd = join(dir, '.local/opt/sheprd/bin/sheprd');
+      mkdirSync(dirname(sheprd), { recursive: true });
+      writeFileSync(sheprd, '', { mode: 0o755 });
+      assert.ok(sheprdExecutable(dir, 'linux', {}));
+    }
     const file = bin(dir), entry = adapter(dir);
     await assert.rejects(install(dir, false, () => {}), /Missing/);
     assert.ok(!existsSync(file));
