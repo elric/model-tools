@@ -426,13 +426,13 @@ async function openCodeJev() {
   return config[0] === 'needs' ? config : merge([config, await rules(true)]);
 }
 
-function screenCommand(dir, dry) {
-  const file = join(dir, 'commands', 'screen.md');
-  if (existsSync(file)) return ['ok', 'Existing /screen command kept'];
-  if (dry) return ['would', 'Add /screen to OpenCode'];
+function addCommand(name, dir, dry) {
+  const file = join(dir, 'commands', `${name}.md`);
+  if (existsSync(file)) return ['ok', `Existing /${name} command kept`];
+  if (dry) return ['would', `Add /${name} to OpenCode`];
   mkdirSync(dirname(file), { recursive: true });
-  copyFileSync(join(REPO, 'installer/commands/screen.md'), file, constants.COPYFILE_EXCL);
-  return ['done', 'Added /screen to OpenCode'];
+  copyFileSync(join(REPO, 'installer/commands', `${name}.md`), file, constants.COPYFILE_EXCL);
+  return ['done', `Added /${name} to OpenCode`];
 }
 
 async function computerUse(choice, upgrade = false) {
@@ -459,7 +459,7 @@ async function computerUse(choice, upgrade = false) {
   if (upgrade) return merge([[status, message], config]);
   const steps = [[status, message], config];
   if (process.platform === 'darwin' && ['ok', 'done', 'would'].includes(config[0])) {
-    steps.push(screenCommand(dirname(ocFile()), DRY));
+    steps.push(addCommand('screen', dirname(ocFile()), DRY));
   }
   return merge(steps);
 }
@@ -830,6 +830,9 @@ async function opencode() {
   const cli = editJson(join(opencodeDir(process.env, HOME), 'cli.json'), 'highlights=false, session.sidebar="auto", session.permissions="autoaccept"', configureOpenCodeCli);
   const desktop = await applyDesktopPrefs(desktopStateDbPath(process.platform, HOME, process.env), { dry: DRY });
   const parts = [claudePath, r, cli, desktop];
+  if (which('agy', [join(HOME, '.local/bin'), join(process.env.LOCALAPPDATA || join(HOME, 'AppData/Local'), 'agy/bin'), '/opt/homebrew/bin', '/usr/local/bin'])) {
+    parts.push(addCommand('gemini', dirname(ocFile()), DRY));
+  }
   if (changed.length) parts.push([DRY ? 'would' : 'done', `attach ${changed.join(', ')} to OpenCode`]);
   return merge(parts);
 }
@@ -1024,13 +1027,15 @@ function selftest() {
   assert.equal(d.providers.openuncensored.settings.apiKey, '{env:CUSTOM_KEY}');
   const apiRepo = mkdtempSync(join(tmpdir(), 'open-code-keys-'));
   try {
-    assert.equal(screenCommand(apiRepo, true)[0], 'would');
-    assert.equal(screenCommand(apiRepo, false)[0], 'done');
+    assert.equal(addCommand('screen', apiRepo, true)[0], 'would');
+    assert.equal(addCommand('screen', apiRepo, false)[0], 'done');
     const screen = join(apiRepo, 'commands', 'screen.md');
     assert.match(readFileSync(screen, 'utf8'), /\$ARGUMENTS/);
     writeFileSync(screen, 'custom');
-    assert.equal(screenCommand(apiRepo, false)[0], 'ok');
+    assert.equal(addCommand('screen', apiRepo, false)[0], 'ok');
     assert.equal(readFileSync(screen, 'utf8'), 'custom');
+    assert.equal(addCommand('gemini', apiRepo, false)[0], 'done');
+    assert.match(readFileSync(join(apiRepo, 'commands', 'gemini.md'), 'utf8'), /\$ARGUMENTS[^]*--mode plan/);
     d = { model: 'other/untouched', providers: {
       openai: { settings: { baseURL: 'https://gateway.example/v1' } },
       anthropic: { settings: { apiKey: '{env:MY_ANTHROPIC_API_KEY}' } },

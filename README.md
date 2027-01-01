@@ -46,7 +46,7 @@ On Mac, use `/screen In Ableton Live, add a MIDI track` in a regular OpenCode ch
 
 The installer adds an OpenCode [ask rule](https://opencode.ai/docs/permissions/) for `desktop_*`. Shell commands, project overrides and saved approvals have separate permissions. Setup leaves conflicting server settings, denials and commented JSONC for manual review. Run Fedora setup inside your Wayland session.
 
-**Gemini.** [OpenCode](https://opencode.ai/docs/providers/#google) supports API billing or a Google AI Ultra sign-in. For Google AI Pro, sign in to Antigravity and run `agy` in a terminal. On Mac, use **Antigravity → Open in Terminal**. That sign-in only applies to Antigravity.
+**Gemini.** [OpenCode](https://opencode.ai/docs/providers/#google) supports API billing or a Google AI Ultra sign-in. Google AI Pro, including student plans, can't sign in to OpenCode. Run `agy login` in a terminal, then use `/gemini <task>` in an OpenCode chat to hand a task to the Antigravity CLI on your plan's quota. Setup adds the command when `agy` is installed. The chat itself stays on your selected model. Don't reuse the Antigravity sign-in as a model provider, because [Google's terms](https://antigravity.google/terms) prohibit it.
 
 ### Desktop tools
 
