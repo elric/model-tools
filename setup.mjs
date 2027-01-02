@@ -759,6 +759,14 @@ export function attachOpenCodeKey(doc, id, file) {
   return true;
 }
 
+// OpenCode reads a missing key file as an empty key, so without a stored sign-in the provider looks connected and its requests fail.
+export function detachMissingOpenCodeKey(doc, id, file) {
+  const settings = doc?.providers?.[id]?.settings;
+  if (!isObj(settings) || settings.apiKey !== keyFileRef(file) || existsSync(file)) return false;
+  delete settings.apiKey;
+  return true;
+}
+
 export function configuredOpenCodeApiProviders(file, repo = REPO) {
   let doc;
   try {
@@ -835,6 +843,7 @@ async function opencode() {
       const value = keyFor(key);
       if (!value) {
         if (keys[key]) notes.push(`${key} has spaces or non-ASCII characters`);
+        if (detachMissingOpenCodeKey(d, id, openCodeKeyFile(id))) notes.push(`${name}: key file is missing, so its reference was removed; add the key again or sign in with /connect`);
         continue;
       }
       const file = openCodeKeyFile(id);
@@ -1113,6 +1122,12 @@ function selftest() {
     mkdirSync(dirname(geminiKey), { recursive: true });
     writeFileSync(geminiKey, 'test-key');
     assert.deepEqual(configuredOpenCodeApiProviders(config, apiRepo), ['google']);
+    assert.equal(detachMissingOpenCodeKey(d, 'google', geminiKey), false);
+    rmSync(geminiKey);
+    assert.equal(detachMissingOpenCodeKey(d, 'google', geminiKey), true);
+    assert.equal(d.providers.google.settings.apiKey, undefined);
+    assert.equal(detachMissingOpenCodeKey(d, 'anthropic', openCodeKeyFile('anthropic', apiRepo)), false);
+    assert.equal(d.providers.anthropic.settings.apiKey, '{env:MY_ANTHROPIC_API_KEY}');
   } finally { rmSync(apiRepo, { recursive: true, force: true }); }
   // default permission bypass: fills missing, keeps explicit user choices, idempotent
   d = { colorScheme: 'dark' };
