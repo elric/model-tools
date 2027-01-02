@@ -70,9 +70,12 @@ test('compiled frames cover every animation and fit the canvas limit', () => {
 test('hearts and petting stay on the grid and need real strokes', () => {
   const module = {};
   runInNewContext(readFileSync(new URL('gui/pixels.js', import.meta.url), 'utf8'), { module });
-  const { hearts, lying, petting, snore } = module.exports;
+  const { content, hearts, lying, petting, snore } = module.exports;
   const art = {};
   runInNewContext(readFileSync(new URL('gui/frames.js', import.meta.url), 'utf8'), { module: art });
+  const calm = content(art.exports);
+  assert.equal(calm.length, 6);
+  assert.equal(calm.filter((f, i) => f !== calm[(i + 1) % 6]).length, 2);
   const poses = lying(art.exports);
   assert.equal(poses.length, 6);
   for (const [x, y, n] of poses.flat()) assert.ok(x >= 0 && x + n <= 24 && y > 12 && y < 26);

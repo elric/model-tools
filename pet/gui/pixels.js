@@ -27,6 +27,9 @@ function lying(sheet) {
   return [flat, flat, flat, low, low, low]
 }
 
+// The idle poses differ too much to run at the hearts' speed, which looks like flicker. Only the ears move, twice a second at most.
+const content = ({ frames: [[up, down]] }) => [down, down, down, up, up, up]
+
 const snore = frame => draw(SNORE, 9 + frame % 2, 9 - frame)
 
 // Counts strokes that change direction. True once the cursor has gone back and forth three times.
@@ -44,4 +47,4 @@ function petting() {
   }
 }
 
-module.exports = { hearts, lying, petting, snore }
+module.exports = { content, hearts, lying, petting, snore }

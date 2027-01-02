@@ -1,6 +1,7 @@
 const ui = require("@opencode/ui")
 const sheet = require("./frames")
 const pixels = require("./pixels")
+const { layout } = require("./point")
 
 // Timings and rows match codeg's src/lib/pet/animation.ts.
 const ANIM = {
@@ -13,19 +14,21 @@ const ANIM = {
   waiting: [6, [150, 150, 150, 150, 150, 260]],
   running: [7, [120, 120, 120, 120, 120, 220]],
   review: [8, [150, 150, 150, 150, 150, 280]],
-  petted: [0, [170, 170, 170, 170, 170, 170]],
+  petted: [10, [170, 170, 170, 170, 170, 170]],
   lying: [9, [600, 600, 600, 600, 600, 600]],
   cuddled: [9, [170, 170, 170, 170, 170, 170]]
 }
 // Minutes of quiet before he lies down.
 const NAP = 3
+// How long he keeps pointing.
+const POINT = 15000
 const SCALE = 5, PET_W = sheet.w * SCALE, PET_H = sheet.h * SCALE, CAPTION = 24
 const PANEL_W = 360, PANEL_H = 480
 // Floating windows can follow a different light or dark scheme than the app, so the panel sets its own colors.
 const BLACK = ui.hex("#000000"), WHITE = ui.hex("#FFFFFF"), BODY = ui.hex("#C4C4C4"), QUIET = ui.hex("#949494")
 const LINE = ui.hex("#333333"), HOVER = ui.hex("#262626")
 const colors = sheet.colors.map(c => ui.hex(c))
-const shapes = [...sheet.frames, pixels.lying(sheet)].map(row => row.map(runs =>
+const shapes = [...sheet.frames, pixels.lying(sheet), pixels.content(sheet)].map(row => row.map(runs =>
   runs.map(([x, y, w, c]) => ({ kind: "rect", rect: [x, y, w, 1], fill: colors[c] }))))
 const extra = runs => runs.map(([x, y, w, c]) => ({ kind: "rect", rect: [x, y, w, 1], fill: c ? WHITE : BLACK }))
 
@@ -41,11 +44,16 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
   const me = System.RandomId()
   const changed = ctx.CreateSignal()
   const editor = ctx.CreateEditor()
+  const question = ctx.CreateEditor()
+  // The panel floats without activating the app, so a field has to ask for the keyboard.
+  for (const field of [editor, question]) field.FocusChanged.Connect(on => { if (on && Windows.IsOpen("panel")) Windows.Focus("panel") })
   let state = null, error = "", known = null
   let anim = "idle", frame = 0, shot = null, laps = 0, frameTimer = 0
   let drag = null, stopped = false
   const stroke = pixels.petting()
   let told = false, stirred = Date.now()
+  // While pointing, `away` is where he stands and `mark` is what the ring window draws.
+  let asking = false, answer = "", mark = null, away = null, walkTimer = 0, markTimer = 0
 
   const mine = () => owner.Get().id === me
   const isPet = s => s.title.startsWith("Pet: ")
@@ -58,6 +66,7 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
     if (all.some(s => s.status === "error" && Date.now() - (s.updated || 0) < 10000)) return "failed"
     if (urgent().length || all.some(s => s.status === "waiting-permission" || s.status === "waiting-question")) return "waiting"
     if (active()) return "search"
+    if (asking) return "running"
     if (all.some(s => s.busy)) return "running"
     return "idle"
   }
@@ -66,6 +75,7 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
   function pose() {
     const now = mood()
     if (now !== "idle" && now !== "waiting") stirred = Date.now()
+    if (mark) return "waiting"
     if (told) return "lying"
     if (now === "failed" || now === "search" || now === "running") return now
     return state?.paused || Date.now() - stirred > NAP * 60000 ? "lying" : now
@@ -149,13 +159,16 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
     if (!await call("act", input)) Toast.Error("Pet", error)
   }
 
-  // Displays() reports physical pixels, but Open() takes logical points.
+  // Displays() reports physical pixels, but Open() takes logical points. `full` includes the menu bar and Dock.
   const displays = () => Windows.Displays().map(d => {
     const k = d.scale || 1
-    return { primary: d.primary, x: d.workX / k, y: d.workY / k, w: d.workWidth / k, h: d.workHeight / k }
+    return {
+      primary: d.primary, x: d.workX / k, y: d.workY / k, w: d.workWidth / k, h: d.workHeight / k,
+      full: { x: d.x / k, y: d.y / k, w: d.width / k, h: d.height / k }
+    }
   })
 
-  function place() {
+  function home() {
     const all = displays()
     const saved = position.Get()
     const near = (d, p) => p.x > d.x - PET_W / 2 && p.x < d.x + d.w - PET_W / 2 && p.y >= d.y && p.y < d.y + d.h - PET_H / 2
@@ -164,14 +177,87 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
     return d ? { x: d.x + d.w - PET_W - 24, y: d.y + d.h - PET_H - CAPTION - 8 } : { x: 80, y: 80 }
   }
 
+  const place = () => away || home()
+  const under = at => displays().find(d => at.x + PET_W / 2 >= d.x && at.x + PET_W / 2 < d.x + d.w && at.y >= d.y && at.y < d.y + d.h)
+
+  function walk(to, then) {
+    clearInterval(walkTimer)
+    const from = place(), start = Date.now()
+    const ms = still() ? 0 : Math.min(1400, 300 + Math.hypot(to.x - from.x, to.y - from.y))
+    if (ms) react(to.x < from.x ? "left" : "right", 99)
+    const step = () => {
+      const t = ms ? Math.min(1, (Date.now() - start) / ms) : 1
+      away = { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t }
+      if (visible.Get()) Windows.Open("pet", away)
+      if (t < 1) return
+      clearInterval(walkTimer)
+      shot = null
+      then()
+    }
+    walkTimer = setInterval(step, 16)
+    step()
+  }
+
+  function unmark() {
+    clearTimeout(markTimer)
+    mark = null
+    Windows.Close("mark")
+  }
+
+  function goHome() {
+    unmark()
+    if (away) walk(home(), () => { away = null; play() })
+  }
+
+  function pointAt(found, area) {
+    unmark()
+    mark = { ...layout(found.box, area, { w: PET_W, h: PET_H + CAPTION }), label: found.label }
+    const { x, y, w, h } = mark.window
+    Windows.Open("mark", { x, y, width: w, height: h })
+    markTimer = setTimeout(goHome, POINT)
+    if (mark.pig) walk(mark.pig, () => react("waving", 2))
+  }
+
+  async function find() {
+    const text = question.Text().trim()
+    if (!text || asking) return
+    const at = place(), area = under(at) || displays()[0]
+    if (!area) return
+    rouse()
+    unmark()
+    asking = true
+    answer = ""
+    Windows.Close("panel")
+    play()
+    // Let the panel leave the screen before the screenshot.
+    await task.wait(0.25)
+    const res = await Server.RpcAsync("pet", "point", { question: text, rect: area.full }, { server: "local", timeout: 90 })
+    asking = false
+    if (stopped) return
+    const found = res.ok ? res.json.output || res.json : null
+    if (found?.box) {
+      question.SetText("")
+      return pointAt(found, area)
+    }
+    answer = found?.label || res.json?.message || res.error || "The pig could not look at the screen."
+    play()
+    if (!Windows.IsOpen("panel")) togglePanel()
+  }
+
   function togglePanel() {
     if (Windows.IsOpen("panel")) return Windows.Close("panel")
-    const at = place(), mid = at.x + PET_W / 2
-    const d = displays().find(d => mid >= d.x && mid < d.x + d.w && at.y >= d.y && at.y < d.y + d.h)
+    const at = place(), d = under(at)
     const left = at.x - PANEL_W - 8
     const x = !d || left >= d.x ? left : at.x + PET_W + 8
     const y = d ? Math.max(d.y + 8, Math.min(at.y + PET_H - PANEL_H, d.y + d.h - PANEL_H - 8)) : at.y
     Windows.Open("panel", { x, y })
+    const first = App.Platform === "macos" ? question : editor
+    // The window and its field exist only after the next frames.
+    setTimeout(() => {
+      if (!Windows.IsOpen("panel")) return
+      Windows.Focus("panel")
+      first.Focus()
+    }, 120)
   }
 
   // Keep the whole pig on the display it is closest to.
@@ -198,10 +284,14 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
   }
 
   function onDrag(e) {
-    if (e.phase === "down") drag = { at: place(), moved: false, last: 0 }
+    if (e.phase === "down") {
+      clearInterval(walkTimer)
+      drag = { at: place(), moved: false, last: 0 }
+    }
     else if (drag && e.phase === "move") {
       if (!drag.moved && Math.abs(e.dx) + Math.abs(e.dy) < 8) return
       drag.moved = true
+      unmark()
       rouse()
       if (!follow(e)) return
       const name = e.dx > 0 ? "right" : e.dx < 0 ? "left" : null
@@ -210,8 +300,12 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
       if (drag.moved) follow(e)
       const { moved, at } = drag
       drag = null
-      if (moved) return position.Set(at)
+      if (moved) {
+        away = null
+        return position.Set(at)
+      }
       rouse()
+      if (away) return goHome()
       react("jumping", 1)
       togglePanel()
     }
@@ -305,6 +399,14 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
         ui.iconButton({ icon: "close", label: "Close", size: "small", variant: "ghost", color: WHITE, onPress: () => Windows.Close("panel") })
       ]),
       ui.divider({ color: LINE }),
+      App.Platform === "macos" && ui.col({ px: 10, py: 10, gap: 6 }, [
+        ui.row({ gap: 6, align: "center" }, [
+          ui.field({ key: "find", editor: question, grow: 1, minW: 0, label: "Find on screen", placeholder: "Where do I click to\u2026", disabled: asking, onSubmit: find }),
+          ui.iconButton({ icon: "arrow-up", label: "Point to it", variant: "ghost", color: WHITE, disabled: asking, onPress: find })
+        ]),
+        ui.text(answer || "Sends one screenshot of this display to Claude.", { size: answer ? 12 : 11, color: answer ? BODY : QUIET, wrap: true })
+      ]),
+      App.Platform === "macos" && ui.divider({ color: LINE }),
       ui.col({ key: "list", grow: 1, minH: 0, scrollY: true, px: 14, py: 10, gap: 14 }, [
         alerts.length > 0 && ui.col({}, [heading("Needs attention"), ...alerts.map(findingRow)]),
         duties.length > 0 && ui.col({}, [heading("In progress"), ...duties.map(dutyRow)]),
@@ -323,7 +425,8 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
     resizable: false, alwaysOnTop: true, frameless: true, transparent: true,
     render(view) {
       const alert = urgent().length > 0, now = active()
-      const label = error ? "Pig, offline" : now ? `Pig, looking into ${now.title}` : alert ? "Pig, something needs attention" : "Pig"
+      const caption = asking ? "Looking" : now?.title
+      const label = error ? "Pig, offline" : asking ? "Pig, looking at the screen" : now ? `Pig, looking into ${now.title}` : alert ? "Pig, something needs attention" : "Pig"
       return view.Memo("pet", `${changed.Version()}:${anim}:${frame}`, () => ui.box({ w: PET_W, h: PET_H + CAPTION }, [
         ui.box({
           key: "body", pin: { left: 0, top: 0 }, w: PET_W, h: PET_H, cursor: drag?.moved ? "grabbing" : "pointer",
@@ -337,13 +440,39 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
             ...(anim === "petted" || anim === "cuddled" ? extra(pixels.hearts(frame)) : [])
           ]
         })]),
-        !!now && ui.row({ pin: { left: 0, right: 0, bottom: 0 }, justify: "center" }, [
+        !!caption && ui.row({ pin: { left: 0, right: 0, bottom: 0 }, justify: "center" }, [
           ui.box({
-            key: "caption", role: "button", label: `Looking into ${now.title}. Show duties`, cursor: "pointer", hover: HOVER,
+            key: "caption", role: "button", label: asking ? "Looking at the screen" : `Looking into ${caption}. Show duties`, cursor: "pointer", hover: HOVER,
             fill: BLACK, radius: 8, px: 7, py: 3, maxW: PET_W, onPress: view.Handler(togglePanel)
-          }, [ui.text(now.title, { size: 10, color: WHITE, truncate: true })])
+          }, [ui.text(caption, { size: 10, color: WHITE, truncate: true })])
         ])
       ]))
+    }
+  })
+  // Black, white and black lines keep the ring visible on any background. Clicks pass through to the control.
+  ctx.AddWindow({
+    id: "mark", title: "Pig pointer", width: 300, height: 200, resizable: false,
+    alwaysOnTop: true, frameless: true, transparent: true, clickThrough: true,
+    render() {
+      if (!mark) return null
+      const { window: w, ring, bubble } = mark
+      return ui.box({ w: w.w, h: w.h }, [
+        ...(mark.arrow ? [ui.canvas({
+          pin: { left: mark.arrow.x - w.x, top: mark.arrow.y - w.y }, w: mark.arrow.w, h: mark.arrow.h, viewBox: [11, 7], crisp: true,
+          shapes: [0, 1, 2, 3, 4, 5].flatMap(y => [
+            { kind: "rect", rect: [5 - y, y, y * 2 + 1, 1], fill: BLACK },
+            ...(y > 1 ? [{ kind: "rect", rect: [7 - y, y, y * 2 - 3, 1], fill: WHITE }] : [])
+          ]).concat({ kind: "rect", rect: [0, 6, 11, 1], fill: BLACK })
+        })] : [
+          ui.box({ pin: { left: ring.x - w.x, top: ring.y - w.y }, w: ring.w, h: ring.h, border: BLACK, borderWidth: 5, radius: 9 }),
+          ui.box({ pin: { left: ring.x - w.x + 1, top: ring.y - w.y + 1 }, w: ring.w - 2, h: ring.h - 2, border: WHITE, borderWidth: 3, radius: 8 })
+        ]),
+        ui.col({ pin: { left: bubble.x - w.x, top: bubble.y - w.y }, w: bubble.w, h: bubble.h, justify: mark.under ? "start" : "end" }, [
+          ui.box({ role: "status", label: mark.label, w: bubble.w, fill: BLACK, border: LINE, radius: 8, px: 10, py: 7 }, [
+            ui.text(mark.label, { size: 13, color: WHITE, w: bubble.w - 22, wrap: true, maxLines: 3 })
+          ])
+        ])
+      ])
     }
   })
   ctx.AddWindow({
@@ -374,6 +503,8 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
     clearInterval(leaseTimer)
     clearInterval(pollTimer)
     clearTimeout(frameTimer)
+    clearInterval(walkTimer)
+    unmark()
     if (mine()) owner.Set({ id: "", at: 0 })
   })
   hold()
