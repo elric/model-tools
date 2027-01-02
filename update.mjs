@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // node update.mjs                -> one safe update check: fetch, verify the new commit in a temp worktree, fast-forward this checkout, refresh the home copies, then upgrade installed tools
 // node update.mjs --startup      -> routing waits for one check, without network-dependent setup steps
-// node update.mjs --install      -> run the check every 6 hours (schtasks / launchd / systemd user timer / cron); --uninstall, --status likewise
+// node update.mjs --install      -> run the check at sign-in or boot (Task Scheduler / launchd / systemd user timer / cron); --uninstall, --status likewise
 // each of those takes --dry-run: print what would be written/run, change nothing
 // node update.mjs --selftest
 // exit 0 for every skip (offline, dirty, diverged, known bad ...); non-zero only for unexpected exceptions
@@ -74,7 +74,7 @@ function lock(path) {
 // ---------- real git / test runner ----------
 
 function realGit(args, { cwd, env, timeout } = {}) {
-  const r = spawnSync('git', args, { cwd, env: { ...process.env, ...env }, timeout, encoding: 'utf8' });
+  const r = spawnSync('git', args, { cwd, env: { ...process.env, ...env }, timeout, encoding: 'utf8', windowsHide: true });
   return { code: r.status ?? -1, out: (r.stdout || '').trim(), err: (r.stderr || r.error?.message || '').trim() };
 }
 
@@ -84,7 +84,7 @@ function realSync(repo, steps, timeout = 300000) {
 }
 
 function realTest(file, cwd, env) {
-  const r = spawnSync(process.execPath, [file, '--selftest'], { cwd, env: { ...process.env, ...env }, timeout: 120000, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [file, '--selftest'], { cwd, env: { ...process.env, ...env }, timeout: 120000, encoding: 'utf8', windowsHide: true });
   return { code: r.status ?? -1, err: r.stderr || r.stdout || r.error?.message || 'no output (timeout?)' };
 }
 
@@ -241,7 +241,17 @@ const cronQ = (s) => `"${s.replace(/[\\"$`]/g, '\\$&')}"`.replace(/%/g, '\\%');
 const display = (argv) => argv.map((a) => (a === '' || /[\s"&%]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a)).join(' ');
 
 // shortcut: node's execPath is version-specific under nvm/fnm, so rerun --install after upgrading Node
-const schtasksArgs = (node, script) => ['/Create', '/TN', NAME, '/SC', 'HOURLY', '/MO', '6', '/TR', `"${node}" "${script}"`, '/F'];
+const psq = (s) => `'${s.replace(/'/g, "''")}'`;
+// headless conhost keeps node from flashing a console; schtasks /SC ONLOGON would need admin, a trigger for one user does not
+const winInstall = (node, script) => ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', [
+  "$ErrorActionPreference = 'Stop'",
+  '$me = [Security.Principal.WindowsIdentity]::GetCurrent().Name',
+  `$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\\System32\\conhost.exe" -Argument ${psq(`--headless "${node}" "${script}"`)}`,
+  '$trigger = New-ScheduledTaskTrigger -AtLogOn -User $me',
+  "$trigger.Delay = 'PT1M'", // the network is often not up at sign-in
+  '$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries',
+  `Register-ScheduledTask -TaskName '${NAME}' -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null`,
+].join('; ')];
 
 // launchd starts with a bare PATH, so give it the usual git locations
 const plist = (node, script) => `<?xml version="1.0" encoding="UTF-8"?>
@@ -253,7 +263,6 @@ const plist = (node, script) => `<?xml version="1.0" encoding="UTF-8"?>
   <array><string>${xmlEsc(node)}</string><string>${xmlEsc(script)}</string></array>
   <key>EnvironmentVariables</key>
   <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
-  <key>StartInterval</key><integer>21600</integer>
   <key>RunAtLoad</key><true/>
 </dict>
 </plist>
@@ -261,10 +270,10 @@ const plist = (node, script) => `<?xml version="1.0" encoding="UTF-8"?>
 
 const units = (node, script) => ({
   service: `[Unit]\nDescription=model-tools auto-update check\n\n[Service]\nType=oneshot\nExecStart="${unitEsc(node)}" "${unitEsc(script)}"\n`,
-  timer: `[Unit]\nDescription=model-tools auto-update every 6 hours\n\n[Timer]\nOnBootSec=5min\nOnUnitActiveSec=6h\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n`,
+  timer: `[Unit]\nDescription=model-tools auto-update at startup\n\n[Timer]\nOnBootSec=5min\n\n[Install]\nWantedBy=timers.target\n`,
 });
 
-const cronLine = (node, script) => `0 */6 * * * ${cronQ(node)} ${cronQ(script)} ${MARK}`;
+const cronLine = (node, script) => `@reboot sleep 60; ${cronQ(node)} ${cronQ(script)} ${MARK}`;
 // swap our marked line (or drop it when line is null), keep every other line as is
 function cronMerge(cur, line) {
   const lines = cur.split('\n');
@@ -278,8 +287,7 @@ function cronMerge(cur, line) {
 // env: {node, script, home, uid}; cron=true is the linux fallback when there is no systemd user session
 function plan(os, action, { node, script, home, uid }, cron = false) {
   if (os === 'win32') {
-    const a = { install: schtasksArgs(node, script), uninstall: ['/Delete', '/TN', NAME, '/F'], status: ['/Query', '/TN', NAME] }[action];
-    return [{ run: ['schtasks', ...a] }];
+    return [{ run: { install: winInstall(node, script), uninstall: ['schtasks', '/Delete', '/TN', NAME, '/F'], status: ['schtasks', '/Query', '/TN', NAME] }[action] }];
   }
   if (os === 'darwin') {
     const p = posix.join(home, 'Library/LaunchAgents', `${LABEL}.plist`);
@@ -332,7 +340,7 @@ const realIo = {
   write: (p, t) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, t); console.log(`wrote ${p}`); },
   rm: (p) => { rmSync(p, { force: true }); console.log(`removed ${p}`); },
   run: (argv, { input } = {}) => {
-    const r = spawnSync(argv[0], argv.slice(1), { input, encoding: 'utf8' });
+    const r = spawnSync(argv[0], argv.slice(1), { input, encoding: 'utf8', windowsHide: true });
     if (r.stdout) process.stdout.write(argv[0] === 'crontab' ? '' : r.stdout);
     return { code: r.status ?? -1, out: r.stdout || '', err: r.stderr || r.error?.message || '' };
   },
@@ -384,7 +392,7 @@ function selftest() {
   const sp = { node: '/usr/bin/node', script: '/opt/my app & 100%/update.mjs', home: '/home/u', uid: 501 };
   const p = plist(sp.node, sp.script);
   assert.ok(p.includes('<string>/opt/my app &amp; 100%/update.mjs</string>') && !p.includes('app & 100'));
-  assert.ok(p.includes('<integer>21600</integer>') && p.includes('<key>RunAtLoad</key><true/>') && p.includes(`<string>${LABEL}</string>`));
+  assert.ok(!p.includes('StartInterval') && p.includes('<key>RunAtLoad</key><true/>') && p.includes(`<string>${LABEL}</string>`));
   assert.equal(xmlEsc('<a&b>'), '&lt;a&amp;b&gt;');
   assert.equal(linked('/r', '.git', '.git'), false);
   assert.equal(linked('/r', '/r/.git/worktrees/w', '/r/.git'), true);
@@ -393,15 +401,16 @@ function selftest() {
   assert.equal(darwinRoot('linux', 0), false);
   const u = units(sp.node, sp.script);
   assert.ok(u.service.includes('Type=oneshot') && u.service.includes('ExecStart="/usr/bin/node" "/opt/my app & 100%%/update.mjs"'));
-  assert.ok(['OnBootSec=5min', 'OnUnitActiveSec=6h', 'Persistent=true', 'WantedBy=timers.target'].every((x) => u.timer.includes(x)));
-  const wn = { node: 'C:\\Program Files\\nodejs\\node.exe', script: 'C:\\my & dir\\100%\\update.mjs' };
+  assert.ok(['OnBootSec=5min', 'WantedBy=timers.target'].every((x) => u.timer.includes(x)) && !u.timer.includes('OnUnitActiveSec'));
+  const wn = { node: 'C:\\Program Files\\nodejs\\node.exe', script: "C:\\o'm & dir\\100%\\update.mjs" };
   const w = plan('win32', 'install', wn)[0].run;
-  assert.deepEqual(w, ['schtasks', '/Create', '/TN', NAME, '/SC', 'HOURLY', '/MO', '6', '/TR', `"${wn.node}" "${wn.script}"`, '/F']);
-  assert.ok(display(w).includes(`/TR "\\"${wn.node}\\" \\"${wn.script}\\"" /F`));
+  assert.equal(w[0], 'powershell.exe');
+  assert.ok(w.at(-1).includes(`conhost.exe" -Argument '--headless "${wn.node}" "C:\\o''m & dir\\100%\\update.mjs"'`));
+  assert.ok(w.at(-1).includes('-AtLogOn -User $me') && !/Repetition|HOURLY/.test(w.at(-1)));
   assert.deepEqual(plan('win32', 'uninstall', wn)[0].run, ['schtasks', '/Delete', '/TN', NAME, '/F']);
   assert.deepEqual(plan('win32', 'status', wn)[0].run, ['schtasks', '/Query', '/TN', NAME]);
   const line = cronLine(sp.node, sp.script);
-  assert.equal(line, `0 */6 * * * "/usr/bin/node" "/opt/my app & 100\\%/update.mjs" ${MARK}`);
+  assert.equal(line, `@reboot sleep 60; "/usr/bin/node" "/opt/my app & 100\\%/update.mjs" ${MARK}`);
   const stale = `MAILTO=me\n0 1 * * * backup.sh\n0 */6 * * * "/old/node" "/old/update.mjs" ${MARK}\n# keep me\n`;
   const merged = cronMerge(stale, line);
   assert.equal(merged, `MAILTO=me\n0 1 * * * backup.sh\n# keep me\n${line}\n`);

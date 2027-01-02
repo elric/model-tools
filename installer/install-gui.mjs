@@ -1046,7 +1046,7 @@ const COMPONENTS = {
   design: ['Design skills', 'Interface design guidance'],
   routing: ['Codex hooks', 'Model routing and code checks'],
   'lint-check': ['Hook verification', 'Hook approval and lint test'],
-  update: ['Updates', 'Automatic checks every six hours'],
+  update: ['Updates', 'Automatic check at startup'],
 };
 
 function component(step) {

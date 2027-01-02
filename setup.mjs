@@ -923,9 +923,9 @@ function scheduledUpdate() {
 
 async function update() {
   if (scheduledUpdate()) return ['ok', 'model-tools update check already scheduled'];
-  if (DRY) return ['would', 'schedule model-tools updates every six hours with node update.mjs --install'];
+  if (DRY) return ['would', 'schedule a model-tools update check at startup with node update.mjs --install'];
   const r = run([process.execPath, join(REPO, 'update.mjs'), '--install']);
-  return r.ok ? ['done', 'scheduled model-tools updates every six hours'] : ['failed', `update.mjs --install: ${r.err}`];
+  return r.ok ? ['done', 'scheduled a model-tools update check at startup'] : ['failed', `update.mjs --install: ${r.err}`];
 }
 
 // ---------- selftest ----------
