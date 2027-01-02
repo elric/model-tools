@@ -29,6 +29,15 @@ test('a check lost to a crash expires', () => {
   assert.equal(running(s, T + LIMITS.stale), undefined);
 });
 
+test('rest releases a running check without counting a failure', () => {
+  const s = empty(), a = add(s, 'A');
+  claim(s, a.id, T);
+  act(s, { action: 'pause' }, T + MIN);
+  assert.deepEqual([running(s, T + MIN), a.fails, s.paused], [undefined, 0, true]);
+  act(s, { action: 'resume' }, T + 2 * MIN);
+  assert.equal(due(s, T + LIMITS.gap), a);
+});
+
 test('reports are parsed, deduplicated and stripped of unsafe links', () => {
   const s = empty(), a = add(s, 'A');
   const text = 'Notes {not json}\n```json\n' + JSON.stringify({ angle: 'state records', note: 'Fine', nextCheckHours: 900, findings: [

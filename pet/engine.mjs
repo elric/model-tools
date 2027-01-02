@@ -95,7 +95,12 @@ export function fail(s, id, message, now) {
 }
 
 export function act(s, { action, id, title, brief, every }, now) {
-  if (action === 'pause' && !id) { s.paused = true; return; }
+  if (action === 'pause' && !id) {
+    s.paused = true;
+    // A search cut short by rest is not a failure. It comes first once he wakes.
+    for (const d of s.duties) if (d.running) Object.assign(d, { running: 0, nextAt: now });
+    return;
+  }
   if (action === 'resume' && !id) { s.paused = false; return; }
   if (action === 'add') {
     const name = clip(title, 90) || clip(brief, 90);

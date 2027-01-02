@@ -12,7 +12,8 @@ const ANIM = {
   jumping: [4, [140, 140, 140, 140, 280]],
   failed: [5, [140, 140, 140, 140, 140, 140, 140, 240]],
   waiting: [6, [150, 150, 150, 150, 150, 260]],
-  running: [7, [120, 120, 120, 120, 120, 220]],
+  // Slower than codeg, where his head bobs more than once a second.
+  running: [7, [300, 300, 300, 300, 300, 550]],
   review: [8, [150, 150, 150, 150, 150, 280]],
   petted: [10, [170, 170, 170, 170, 170, 170]],
   lying: [9, [600, 600, 600, 600, 600, 600]],
@@ -76,9 +77,10 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
     const now = mood()
     if (now !== "idle" && now !== "waiting") stirred = Date.now()
     if (mark) return "waiting"
-    if (told) return "lying"
+    // Rest wins over busy sessions, but not over something he was just asked to do.
+    if (told || (state?.paused && !asking && !active())) return "lying"
     if (now === "failed" || now === "search" || now === "running") return now
-    return state?.paused || Date.now() - stirred > NAP * 60000 ? "lying" : now
+    return Date.now() - stirred > NAP * 60000 ? "lying" : now
   }
 
   function rouse() {
@@ -413,7 +415,11 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
           ui.text(status, { size: 12, color: QUIET, minW: 0, truncate: true, help: status })
         ]),
         App.ReducedMotion() && small(lively.Get() ? "Hold still" : "Animate", () => { lively.Set(!lively.Get()); play() }),
-        !!state && small(state.paused ? "Wake" : "Rest", () => act({ action: state.paused ? "resume" : "pause" })),
+        !!state && small(state.paused ? "Wake" : "Rest", async () => {
+          if (!state.paused) shot = null
+          await act({ action: state.paused ? "resume" : "pause" })
+          play()
+        }),
         ui.iconButton({ icon: "close", label: "Close", size: "small", variant: "ghost", color: WHITE, onPress: () => Windows.Close("panel") })
       ]),
       ui.divider({ color: LINE }),

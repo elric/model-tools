@@ -58,6 +58,8 @@ function parseModel(ref) {
 
 // OpenCode loads one plugin instance per folder. They share this process and one stored state.
 const shared = globalThis[Symbol.for('model-tools.pet')] ??= { chain: Promise.resolve(), sessions: new Set() };
+// Sessions of running checks, so any instance can stop them.
+shared.checks ??= new Set();
 
 export default Plugin.define({
   id: 'model-tools.pet',
@@ -78,13 +80,14 @@ export default Plugin.define({
     let closed = false;
 
     // Runs one prompt in its own session and returns the reply. A failed session is removed.
-    async function ask({ title, text, files, permissions, metadata, model, timeout, directory = FOLDER }) {
+    async function ask({ title, text, files, permissions, metadata, model, timeout, directory = FOLDER, onStart }) {
       mkdirSync(directory, { recursive: true });
       let sessionID, timer;
       try {
         ({ id: sessionID } = await ctx.session.create({ title, location: { directory }, permissions, metadata, model }));
         active.add(sessionID);
         shared.sessions.add(sessionID);
+        onStart?.(sessionID);
         await ctx.session.prompt({ sessionID, text, files });
         await Promise.race([ctx.session.wait({ sessionID }),
           new Promise((_, no) => { timer = setTimeout(() => no(new Error('Timed out.')), timeout); })]);
@@ -106,11 +109,12 @@ export default Plugin.define({
     async function check(id) {
       const duty = await update(s => engine.claim(s, id, Date.now()));
       if (!duty) return;
-      const previous = duty.sessionID;
-      let sessionID;
+      const previous = duty.sessionID, started = duty.running;
+      let sessionID, running;
       try {
         const reply = await ask({ title: `Pet: ${duty.title}`, text: engine.prompt(await load(), duty, Date.now()),
-          permissions: PERMISSIONS, metadata: { pet: id }, model, timeout: TIMEOUT });
+          permissions: PERMISSIONS, metadata: { pet: id }, model, timeout: TIMEOUT,
+          onStart: s => { running = s; shared.checks.add(s); } });
         sessionID = reply.sessionID;
         const report = engine.parse(reply.text);
         await update(s => engine.finish(s, id, report, Date.now(), sessionID));
@@ -118,7 +122,13 @@ export default Plugin.define({
         if (previous) await ctx.session.remove({ sessionID: previous }).catch(() => {});
       } catch (e) {
         if (sessionID) await ctx.session.remove({ sessionID }).catch(() => {});
-        await update(s => engine.fail(s, id, closed ? 'OpenCode closed.' : String(e?.message ?? e), Date.now()));
+        await update(s => {
+          // Rest already released this duty.
+          if (s.duties.find(d => d.id === id)?.running !== started) return;
+          engine.fail(s, id, closed ? 'OpenCode closed.' : String(e?.message ?? e), Date.now());
+        });
+      } finally {
+        shared.checks.delete(running);
       }
     }
 
@@ -152,7 +162,12 @@ export default Plugin.define({
         if (!state.duties.some(d => d.id === input.id)) throw new Error('No duty has that id.');
         if (engine.running(state, Date.now())) throw new Error('Already checking something. Try again in a few minutes.');
         start(input.id);
-      } else await update(s => engine.act(s, input, Date.now()));
+      } else {
+        await update(s => engine.act(s, input, Date.now()));
+        if (input.action === 'pause' && !input.id) {
+          for (const sessionID of shared.checks) void ctx.session.interrupt({ sessionID, resume: false }).catch(() => {});
+        }
+      }
       return load();
     }
 
