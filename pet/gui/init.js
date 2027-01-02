@@ -26,7 +26,7 @@ const SCALE = 5, PET_W = sheet.w * SCALE, PET_H = sheet.h * SCALE, CAPTION = 24
 const PANEL_W = 360, PANEL_H = 480
 // Floating windows can follow a different light or dark scheme than the app, so the panel sets its own colors.
 const BLACK = ui.hex("#000000"), WHITE = ui.hex("#FFFFFF"), BODY = ui.hex("#C4C4C4"), QUIET = ui.hex("#949494")
-const LINE = ui.hex("#333333"), HOVER = ui.hex("#262626")
+const LINE = ui.hex("#333333"), HOVER = ui.hex("#262626"), FIELD = ui.hex("#171717")
 const colors = sheet.colors.map(c => ui.hex(c))
 const shapes = [...sheet.frames, pixels.lying(sheet), pixels.content(sheet)].map(row => row.map(runs =>
   runs.map(([x, y, w, c]) => ({ kind: "rect", rect: [x, y, w, 1], fill: colors[c] }))))
@@ -45,8 +45,8 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
   const changed = ctx.CreateSignal()
   const editor = ctx.CreateEditor()
   const question = ctx.CreateEditor()
-  // The panel floats without activating the app, so a field has to ask for the keyboard.
-  for (const field of [editor, question]) field.FocusChanged.Connect(on => { if (on && Windows.IsOpen("panel")) Windows.Focus("panel") })
+  // Which of the two inputs is a real field, if any.
+  let typing = null
   let state = null, error = "", known = null
   let anim = "idle", frame = 0, shot = null, laps = 0, frameTimer = 0
   let drag = null, stopped = false
@@ -250,14 +250,32 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
     const left = at.x - PANEL_W - 8
     const x = !d || left >= d.x ? left : at.x + PET_W + 8
     const y = d ? Math.max(d.y + 8, Math.min(at.y + PET_H - PANEL_H, d.y + d.h - PANEL_H - 8)) : at.y
+    typing = null
+    editor.Blur()
+    question.Blur()
     Windows.Open("panel", { x, y })
-    const first = App.Platform === "macos" ? question : editor
-    // The window and its field exist only after the next frames.
+  }
+
+  function type(target) {
+    (target === editor ? question : editor).Blur()
+    typing = target
+    changed.Fire()
+    // The field exists only after the next frames.
     setTimeout(() => {
-      if (!Windows.IsOpen("panel")) return
+      if (typing !== target || !Windows.IsOpen("panel")) return
       Windows.Focus("panel")
-      first.Focus()
-    }, 120)
+      target.Focus()
+    }, 60)
+  }
+
+  // OpenCode deals typed letters out between all fields of a floating window, so only the one in use is a real field.
+  function input(target, props) {
+    if (typing === target) return ui.field({ ...props, editor: target, grow: 1, minW: 0 })
+    const text = target.Text()
+    return ui.row({
+      key: props.key + "-idle", role: "button", label: props.label, focusable: true, disabled: props.disabled, cursor: "text",
+      grow: 1, minW: 0, h: 29, px: 8, align: "center", fill: FIELD, border: LINE, radius: 5, onPress: () => type(target)
+    }, [ui.text(text || props.placeholder, { size: 13, color: text ? WHITE : QUIET, truncate: true })])
   }
 
   // Keep the whole pig on the display it is closest to.
@@ -390,9 +408,9 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
     }
     return ui.col({ w: "full", h: "full", fill: BLACK, border: LINE, radius: 10, clip: 10 }, [
       ui.row({ px: 14, py: 10, gap: 6, align: "center" }, [
-        ui.col({ grow: 1, minW: 0 }, [
+        ui.row({ grow: 1, minW: 0, gap: 8, align: "center" }, [
           ui.text("Pig", { weight: "semibold", color: WHITE }),
-          ui.text(status, { size: 12, color: QUIET, truncate: true, help: status })
+          ui.text(status, { size: 12, color: QUIET, minW: 0, truncate: true, help: status })
         ]),
         App.ReducedMotion() && small(lively.Get() ? "Hold still" : "Animate", () => { lively.Set(!lively.Get()); play() }),
         !!state && small(state.paused ? "Wake" : "Rest", () => act({ action: state.paused ? "resume" : "pause" })),
@@ -401,10 +419,10 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
       ui.divider({ color: LINE }),
       App.Platform === "macos" && ui.col({ px: 10, py: 10, gap: 6 }, [
         ui.row({ gap: 6, align: "center" }, [
-          ui.field({ key: "find", editor: question, grow: 1, minW: 0, label: "Find on screen", placeholder: "Where do I click to\u2026", disabled: asking, onSubmit: find }),
+          input(question, { key: "find", label: "Find on screen", placeholder: "Where do I click to\u2026", disabled: asking, onSubmit: find }),
           ui.iconButton({ icon: "arrow-up", label: "Point to it", variant: "ghost", color: WHITE, disabled: asking, onPress: find })
         ]),
-        ui.text(answer || "Sends one screenshot of this display to Claude.", { size: answer ? 12 : 11, color: answer ? BODY : QUIET, wrap: true })
+        !!answer && ui.text(answer, { size: 12, color: BODY, wrap: true })
       ]),
       App.Platform === "macos" && ui.divider({ color: LINE }),
       ui.col({ key: "list", grow: 1, minH: 0, scrollY: true, px: 14, py: 10, gap: 14 }, [
@@ -414,7 +432,7 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
       ]),
       ui.divider({ color: LINE }),
       ui.row({ px: 10, py: 10, gap: 6, align: "center" }, [
-        ui.field({ key: "add", editor, grow: 1, minW: 0, label: "New duty", placeholder: "Keep an eye on\u2026", onSubmit: submit }),
+        input(editor, { key: "add", label: "New duty", placeholder: "Keep an eye on\u2026", onSubmit: submit }),
         ui.iconButton({ icon: "arrow-up", label: "Add duty", variant: "ghost", color: WHITE, onPress: submit })
       ])
     ])
